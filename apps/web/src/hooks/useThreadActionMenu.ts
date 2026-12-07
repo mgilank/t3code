@@ -1,6 +1,6 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import { scopedThreadKey, scopeProjectRef } from "@t3tools/client-runtime/environment";
-import { useSplitViewStore } from "../splitViewStore";
+import { scopeProjectRef } from "@t3tools/client-runtime/environment";
+import { splitPaneMatchesThreadRef, useSplitViewStore } from "../splitViewStore";
 import { requestCustomSnooze } from "../components/CustomSnoozeDialog";
 import { openGuestShareDialog } from "../components/chat/guestShareDialogState";
 import {
@@ -143,9 +143,7 @@ export function useThreadActionMenu(input: {
       typeof window.matchMedia === "function" &&
       window.matchMedia("(max-width: 767px)").matches;
     const splitPanes = useSplitViewStore.getState().panes;
-    const isInSplitView = splitPanes.some(
-      (pane) => scopedThreadKey(pane) === scopedThreadKey(threadRef),
-    );
+    const isInSplitView = splitPanes.some((pane) => splitPaneMatchesThreadRef(pane, threadRef));
     const items = buildThreadActionMenuItems({
       canOperate: readEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope),
       canTriage: threadTriagePermitted(threadRef.environmentId),

@@ -170,7 +170,7 @@ import { openGuestShareDialog } from "./chat/guestShareDialogState";
 import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
 import { openThreadWorkspaceDialog, readCanMoveThreadWorkspace } from "../state/threadWorkspace";
 import { openThreadHandoffDialog, readCanMoveThreads } from "../state/threadHandoff";
-import { useSplitViewStore } from "../splitViewStore";
+import { splitPaneMatchesThreadRef, useSplitViewStore } from "../splitViewStore";
 import {
   buildThreadRouteParams,
   resolveActiveThreadRouteRef,
@@ -2811,7 +2811,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             ),
           ) ?? null;
         const splitPanes = useSplitViewStore.getState().panes;
-        const isInSplitView = splitPanes.some((pane) => scopedThreadKey(pane) === threadKey);
+        const isInSplitView = splitPanes.some((pane) => splitPaneMatchesThreadRef(pane, threadRef));
         const isPrimaryRouteThread = routeThreadKey === threadKey;
         const clicked = await settlePromise(() =>
           api.contextMenu.show(

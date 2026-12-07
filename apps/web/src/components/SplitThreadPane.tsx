@@ -9,35 +9,129 @@ import type { ScopedThreadRef } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import { T, useGT } from "gt-react";
 import { XIcon } from "lucide-react";
+import { useEffect } from "react";
 
 import ChatView, { type ChatViewSplitPaneConfig } from "./ChatView";
 import { BackgroundThreadContext, HiddenThreadContext } from "./chat/backgroundThread";
 import { useOpenThreadFamily } from "./ThreadRouteView";
 import { Button } from "./ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "./ui/empty";
+import { type DraftId, useComposerDraftStore } from "../composerDraftStore";
 import { ComposerHandleContext } from "../composerHandleContext";
+import { splitPaneKey, type SplitPaneTarget, useSplitViewStore } from "../splitViewStore";
 import { useAnyEnvironmentHiding, useQuietThreadShell } from "../state/entities";
 import { environmentUnreachableAtom } from "../state/presentation";
 import { useEnvironmentShellStatus } from "../state/shell";
 import { environmentThreadShells, useEnvironmentThread } from "../state/threads";
 import { isThreadRouteSnapshotAuthoritative, resolveThreadRouteRenderState } from "../threadRoutes";
 
-export function SplitThreadPane({
-  threadRef,
-  background,
-  focused,
-  isLast,
-  onFocus,
-  onClose,
-  onMakePrimary,
-}: {
-  readonly threadRef: ScopedThreadRef;
+interface SplitPaneCommonProps {
   readonly background: boolean;
   readonly focused: boolean;
   readonly isLast: boolean;
   readonly onFocus: () => void;
   readonly onClose: () => void;
   readonly onMakePrimary: () => void;
+}
+
+function SplitDraftThreadPane({
+  draftId,
+  background,
+  focused,
+  isLast,
+  onFocus,
+  onClose,
+  onMakePrimary,
+}: SplitPaneCommonProps & { readonly draftId: DraftId }) {
+  const replaceDraftPaneWithServer = useSplitViewStore((state) => state.replaceDraftPaneWithServer);
+  const draftSession = useComposerDraftStore((store) => store.getDraftSession(draftId));
+  const draftRedirect = useComposerDraftStore((store) => store.getPromotedDraftRedirect(draftId));
+  const hiddenKeys = useAtomValue(environmentThreadShells.hiddenThreadKeysAtom);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- promotes a split draft pane to its server thread once sent, or closes a stale draft pane
+  useEffect(() => {
+    if (draftSession !== null) return;
+    if (draftRedirect !== null) {
+      replaceDraftPaneWithServer(draftId, draftRedirect);
+      return;
+    }
+    onClose();
+  }, [draftId, draftRedirect, draftSession, onClose, replaceDraftPaneWithServer]);
+
+  const splitPaneConfig: ChatViewSplitPaneConfig = {
+    role: "secondary",
+    focused,
+    isFirst: false,
+    isLast,
+    onFocus,
+    onClose,
+    onMakePrimary,
+  };
+
+  if (draftSession) {
+    if (
+      hiddenKeys.has(
+        entityThreadKey({
+          environmentId: draftSession.environmentId,
+          threadId: draftSession.threadId,
+        }),
+      )
+    ) {
+      return null;
+    }
+    return (
+      <BackgroundThreadContext value={background || !focused}>
+        <HiddenThreadContext value={background}>
+          <ComposerHandleContext value={null}>
+            <ChatView
+              key={`draft:${draftId}`}
+              draftId={draftId}
+              environmentId={draftSession.environmentId}
+              threadId={draftSession.threadId}
+              routeKind="draft"
+              reserveTitleBarControlInset={isLast}
+              splitPane={splitPaneConfig}
+            />
+          </ComposerHandleContext>
+        </HiddenThreadContext>
+      </BackgroundThreadContext>
+    );
+  }
+
+  if (draftRedirect && !hiddenKeys.has(entityThreadKey(draftRedirect))) {
+    return (
+      <BackgroundThreadContext value={background || !focused}>
+        <HiddenThreadContext value={background}>
+          <ComposerHandleContext value={null}>
+            <ChatView
+              key={`draft:${draftId}`}
+              environmentId={draftRedirect.environmentId}
+              threadId={draftRedirect.threadId}
+              routeKind="server"
+              reserveTitleBarControlInset={isLast}
+              splitPane={splitPaneConfig}
+            />
+          </ComposerHandleContext>
+        </HiddenThreadContext>
+      </BackgroundThreadContext>
+    );
+  }
+
+  return null;
+}
+
+function SplitServerThreadPane({
+  threadRef,
+  handoffKey,
+  background,
+  focused,
+  isLast,
+  onFocus,
+  onClose,
+  onMakePrimary,
+}: SplitPaneCommonProps & {
+  readonly threadRef: ScopedThreadRef;
+  readonly handoffKey?: string;
 }) {
   const gt = useGT();
   const threadKey = scopedThreadKey(threadRef);
@@ -95,9 +189,8 @@ export function SplitThreadPane({
   const blockedByVisibility =
     hiddenByTagFilter || (offShellBlocked && bootstrapComplete && unlistedThread !== null);
 
-  let body: React.ReactNode = null;
   if (renderState === "unreachable" || renderState === "missing" || blockedByVisibility) {
-    body = (
+    return (
       <div className="flex min-h-0 flex-1 flex-col bg-background">
         <div className="flex h-[var(--workspace-topbar-height)] shrink-0 items-center justify-end border-b border-border px-3">
           <Button
@@ -134,16 +227,18 @@ export function SplitThreadPane({
         </Empty>
       </div>
     );
-  } else if (
+  }
+
+  if (
     !offShellBlocked &&
     (renderState === "ready" || (renderState === "loading" && serverThreadShell !== null))
   ) {
-    body = (
+    return (
       <BackgroundThreadContext value={background || !focused}>
         <HiddenThreadContext value={background}>
           <ComposerHandleContext value={null}>
             <ChatView
-              key={threadKey}
+              key={handoffKey ?? threadKey}
               environmentId={threadRef.environmentId}
               threadId={threadRef.threadId}
               routeKind="server"
@@ -156,9 +251,25 @@ export function SplitThreadPane({
     );
   }
 
+  return null;
+}
+
+export function SplitThreadPane({
+  pane,
+  background,
+  focused,
+  isLast,
+  onFocus,
+  onClose,
+  onMakePrimary,
+}: SplitPaneCommonProps & {
+  readonly pane: SplitPaneTarget;
+}) {
+  const paneKey = splitPaneKey(pane);
+
   return (
     <div
-      data-split-pane={threadKey}
+      data-split-pane={paneKey}
       data-split-pane-role="secondary"
       data-split-pane-focused={focused ? "true" : "false"}
       className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
@@ -173,7 +284,28 @@ export function SplitThreadPane({
             : "pointer-events-none absolute inset-x-0 top-0 z-30 h-0.5 bg-transparent"
         }
       />
-      {body}
+      {pane.kind === "draft" ? (
+        <SplitDraftThreadPane
+          draftId={pane.draftId}
+          background={background}
+          focused={focused}
+          isLast={isLast}
+          onFocus={onFocus}
+          onClose={onClose}
+          onMakePrimary={onMakePrimary}
+        />
+      ) : (
+        <SplitServerThreadPane
+          threadRef={pane.threadRef}
+          {...(pane.handoffKey ? { handoffKey: pane.handoffKey } : {})}
+          background={background}
+          focused={focused}
+          isLast={isLast}
+          onFocus={onFocus}
+          onClose={onClose}
+          onMakePrimary={onMakePrimary}
+        />
+      )}
     </div>
   );
 }

@@ -2,21 +2,59 @@ import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environ
 import type { EnvironmentId, ScopedThreadRef, ThreadId } from "@t3tools/contracts";
 import { create } from "zustand";
 
+import type { DraftId } from "./composerDraftStore";
+
 export const SPLIT_VIEW_STORAGE_KEY = "t3code:split-view:v1";
 export const MAX_SPLIT_PANES = 3;
 export const MIN_SPLIT_PANE_RATIO = 0.15;
 
+export type SplitPaneTarget =
+  | {
+      readonly kind: "server";
+      readonly threadRef: ScopedThreadRef;
+      /** In-memory React key carried across draft -> server promotion so ChatView stays mounted. */
+      readonly handoffKey?: string;
+    }
+  | {
+      readonly kind: "draft";
+      readonly draftId: DraftId;
+    };
+
+export function splitPaneKey(pane: SplitPaneTarget): string {
+  return pane.kind === "server" ? scopedThreadKey(pane.threadRef) : `draft:${pane.draftId}`;
+}
+
+export function splitPaneRenderKey(pane: SplitPaneTarget): string {
+  return pane.kind === "server" && pane.handoffKey ? pane.handoffKey : splitPaneKey(pane);
+}
+
+export function splitPaneMatchesThreadRef(pane: SplitPaneTarget, ref: ScopedThreadRef): boolean {
+  return pane.kind === "server" && scopedThreadKey(pane.threadRef) === scopedThreadKey(ref);
+}
+
+function splitPaneMatchesDraftId(pane: SplitPaneTarget, draftId: DraftId): boolean {
+  return pane.kind === "draft" && pane.draftId === draftId;
+}
+
+type PersistedSplitPaneEntry =
+  | {
+      readonly kind?: "server";
+      readonly environmentId: string;
+      readonly threadId: string;
+    }
+  | {
+      readonly kind: "draft";
+      readonly draftId: string;
+    };
+
 interface PersistedSplitViewState {
-  readonly panes?: ReadonlyArray<{
-    readonly environmentId: string;
-    readonly threadId: string;
-  }>;
+  readonly panes?: ReadonlyArray<PersistedSplitPaneEntry>;
   readonly ratios?: ReadonlyArray<number>;
 }
 
 export interface SplitViewState {
-  readonly panes: ReadonlyArray<ScopedThreadRef>;
-  /** `null` means the primary (routed) pane owns focus; otherwise `scopedThreadKey(ref)`. */
+  readonly panes: ReadonlyArray<SplitPaneTarget>;
+  /** `null` means the primary (routed) pane owns focus; otherwise `splitPaneKey(pane)`. */
   readonly focusedPaneKey: string | null;
   /** Proportional flex weights for `[primary, ...panes]`, summing to 1. */
   readonly ratios: ReadonlyArray<number>;
@@ -24,16 +62,30 @@ export interface SplitViewState {
 
 export interface SplitViewActions {
   openSplitPane: (ref: ScopedThreadRef, primaryRef?: ScopedThreadRef | null) => void;
+  openDraftSplitPane: (draftId: DraftId, primaryDraftId?: DraftId | null) => void;
+  replaceDraftPaneWithServer: (draftId: DraftId, ref: ScopedThreadRef) => void;
   toggleSplitPane: (ref: ScopedThreadRef, primaryRef?: ScopedThreadRef | null) => void;
   closeSplitPane: (ref: ScopedThreadRef) => void;
+  closeSplitPaneByKey: (paneKey: string) => void;
   closeAllSplitPanes: () => void;
   focusPane: (paneKey: string | null) => void;
   setRatios: (ratios: ReadonlyArray<number>) => void;
   resetRatios: () => void;
-  promoteSplitPane: (ref: ScopedThreadRef, previousPrimaryRef?: ScopedThreadRef | null) => void;
+  promoteSplitPane: (
+    target: SplitPaneTarget | ScopedThreadRef,
+    previousPrimary?: SplitPaneTarget | ScopedThreadRef | null,
+  ) => void;
 }
 
 export type SplitViewStore = SplitViewState & SplitViewActions;
+
+function toSplitPaneTarget(
+  value: SplitPaneTarget | ScopedThreadRef | null | undefined,
+): SplitPaneTarget | null {
+  if (!value) return null;
+  if ("kind" in value) return value;
+  return { kind: "server", threadRef: value };
+}
 
 export function equalPaneRatios(totalPanes: number): ReadonlyArray<number> {
   if (totalPanes <= 1) return [];
@@ -79,29 +131,42 @@ export function resizeAdjacentPaneRatios(
   });
 }
 
-function sanitizePersistedPanes(raw: unknown): ReadonlyArray<ScopedThreadRef> {
+function sanitizePersistedPanes(raw: unknown): ReadonlyArray<SplitPaneTarget> {
   if (!Array.isArray(raw)) return [];
   const seen = new Set<string>();
-  const result: ScopedThreadRef[] = [];
+  const result: SplitPaneTarget[] = [];
   for (const entry of raw) {
     if (!entry || typeof entry !== "object") continue;
-    const { environmentId, threadId } = entry as {
+    const record = entry as {
+      kind?: unknown;
       environmentId?: unknown;
       threadId?: unknown;
+      draftId?: unknown;
     };
-    if (
-      typeof environmentId !== "string" ||
-      environmentId.length === 0 ||
-      typeof threadId !== "string" ||
-      threadId.length === 0
+    let target: SplitPaneTarget | null = null;
+    if (record.kind === "draft") {
+      if (typeof record.draftId === "string" && record.draftId.length > 0) {
+        target = { kind: "draft", draftId: record.draftId as DraftId };
+      }
+    } else if (
+      typeof record.environmentId === "string" &&
+      record.environmentId.length > 0 &&
+      typeof record.threadId === "string" &&
+      record.threadId.length > 0
     ) {
-      continue;
+      target = {
+        kind: "server",
+        threadRef: scopeThreadRef(
+          record.environmentId as EnvironmentId,
+          record.threadId as ThreadId,
+        ),
+      };
     }
-    const ref = scopeThreadRef(environmentId as EnvironmentId, threadId as ThreadId);
-    const key = scopedThreadKey(ref);
+    if (!target) continue;
+    const key = splitPaneKey(target);
     if (seen.has(key)) continue;
     seen.add(key);
-    result.push(ref);
+    result.push(target);
     if (result.length >= MAX_SPLIT_PANES) break;
   }
   return result;
@@ -134,10 +199,15 @@ function writePersistedSplitViewState(state: Pick<SplitViewState, "panes" | "rat
       return;
     }
     const payload: PersistedSplitViewState = {
-      panes: state.panes.map((ref) => ({
-        environmentId: ref.environmentId,
-        threadId: ref.threadId,
-      })),
+      panes: state.panes.map((pane) =>
+        pane.kind === "draft"
+          ? { kind: "draft", draftId: pane.draftId }
+          : {
+              kind: "server",
+              environmentId: pane.threadRef.environmentId,
+              threadId: pane.threadRef.threadId,
+            },
+      ),
       ratios: state.ratios,
     };
     window.localStorage.setItem(SPLIT_VIEW_STORAGE_KEY, JSON.stringify(payload));
@@ -148,100 +218,142 @@ function writePersistedSplitViewState(state: Pick<SplitViewState, "panes" | "rat
 
 const initial = readPersistedSplitViewState();
 
-export const useSplitViewStore = create<SplitViewStore>((set, get) => ({
-  panes: initial.panes,
-  focusedPaneKey: initial.focusedPaneKey,
-  ratios: initial.ratios,
-
-  openSplitPane: (ref, primaryRef = null) => {
-    const targetKey = scopedThreadKey(ref);
-    const primaryKey = primaryRef ? scopedThreadKey(primaryRef) : null;
+export const useSplitViewStore = create<SplitViewStore>((set, get) => {
+  const openTarget = (target: SplitPaneTarget, primaryKey: string | null) => {
+    const targetKey = splitPaneKey(target);
     if (primaryKey !== null && targetKey === primaryKey) {
       set({ focusedPaneKey: null });
       return;
     }
     const current = get().panes;
-    if (current.some((pane) => scopedThreadKey(pane) === targetKey)) {
+    if (current.some((pane) => splitPaneKey(pane) === targetKey)) {
       set({ focusedPaneKey: targetKey });
       return;
     }
     const nextPanes =
       current.length >= MAX_SPLIT_PANES
-        ? [...current.slice(0, MAX_SPLIT_PANES - 1), ref]
-        : [...current, ref];
+        ? [...current.slice(0, MAX_SPLIT_PANES - 1), target]
+        : [...current, target];
     const nextRatios = equalPaneRatios(nextPanes.length + 1);
     writePersistedSplitViewState({ panes: nextPanes, ratios: nextRatios });
     set({ panes: nextPanes, ratios: nextRatios, focusedPaneKey: targetKey });
-  },
+  };
 
-  toggleSplitPane: (ref, primaryRef = null) => {
-    const targetKey = scopedThreadKey(ref);
-    const exists = get().panes.some((pane) => scopedThreadKey(pane) === targetKey);
-    if (exists) {
-      get().closeSplitPane(ref);
-    } else {
-      get().openSplitPane(ref, primaryRef);
-    }
-  },
+  return {
+    panes: initial.panes,
+    focusedPaneKey: initial.focusedPaneKey,
+    ratios: initial.ratios,
 
-  closeSplitPane: (ref) => {
-    const targetKey = scopedThreadKey(ref);
-    const current = get().panes;
-    const nextPanes = current.filter((pane) => scopedThreadKey(pane) !== targetKey);
-    if (nextPanes.length === current.length) return;
-    const nextRatios = equalPaneRatios(nextPanes.length + 1);
-    const nextFocused = get().focusedPaneKey === targetKey ? null : get().focusedPaneKey;
-    writePersistedSplitViewState({ panes: nextPanes, ratios: nextRatios });
-    set({ panes: nextPanes, ratios: nextRatios, focusedPaneKey: nextFocused });
-  },
+    openSplitPane: (ref, primaryRef = null) => {
+      openTarget(
+        { kind: "server", threadRef: ref },
+        primaryRef ? scopedThreadKey(primaryRef) : null,
+      );
+    },
 
-  closeAllSplitPanes: () => {
-    if (get().panes.length === 0 && get().focusedPaneKey === null) return;
-    writePersistedSplitViewState({ panes: [], ratios: [] });
-    set({ panes: [], ratios: [], focusedPaneKey: null });
-  },
+    openDraftSplitPane: (draftId, primaryDraftId = null) => {
+      openTarget({ kind: "draft", draftId }, primaryDraftId ? `draft:${primaryDraftId}` : null);
+    },
 
-  focusPane: (paneKey) => {
-    if (get().focusedPaneKey === paneKey) return;
-    set({ focusedPaneKey: paneKey });
-  },
+    replaceDraftPaneWithServer: (draftId, ref) => {
+      const draftKey = `draft:${draftId}`;
+      const serverKey = scopedThreadKey(ref);
+      const current = get().panes;
+      const draftIndex = current.findIndex((pane) => splitPaneMatchesDraftId(pane, draftId));
+      if (draftIndex === -1) return;
+      const existingServerIndex = current.findIndex((pane) => splitPaneMatchesThreadRef(pane, ref));
+      let nextPanes: SplitPaneTarget[];
+      let nextRatios: ReadonlyArray<number>;
+      if (existingServerIndex !== -1) {
+        nextPanes = current.filter((_, index) => index !== draftIndex);
+        nextRatios = equalPaneRatios(nextPanes.length + 1);
+      } else {
+        nextPanes = current.map((pane, index) =>
+          index === draftIndex
+            ? { kind: "server" as const, threadRef: ref, handoffKey: draftKey }
+            : pane,
+        );
+        nextRatios = normalizePaneRatios(get().ratios, nextPanes.length + 1);
+      }
+      const nextFocused = get().focusedPaneKey === draftKey ? serverKey : get().focusedPaneKey;
+      writePersistedSplitViewState({ panes: nextPanes, ratios: nextRatios });
+      set({ panes: nextPanes, ratios: nextRatios, focusedPaneKey: nextFocused });
+    },
 
-  setRatios: (ratios) => {
-    const totalPanes = get().panes.length + 1;
-    const nextRatios = normalizePaneRatios(ratios, totalPanes);
-    writePersistedSplitViewState({ panes: get().panes, ratios: nextRatios });
-    set({ ratios: nextRatios });
-  },
+    toggleSplitPane: (ref, primaryRef = null) => {
+      const exists = get().panes.some((pane) => splitPaneMatchesThreadRef(pane, ref));
+      if (exists) {
+        get().closeSplitPane(ref);
+      } else {
+        get().openSplitPane(ref, primaryRef);
+      }
+    },
 
-  resetRatios: () => {
-    const totalPanes = get().panes.length + 1;
-    const nextRatios = equalPaneRatios(totalPanes);
-    writePersistedSplitViewState({ panes: get().panes, ratios: nextRatios });
-    set({ ratios: nextRatios });
-  },
+    closeSplitPane: (ref) => {
+      get().closeSplitPaneByKey(scopedThreadKey(ref));
+    },
 
-  promoteSplitPane: (ref, previousPrimaryRef = null) => {
-    const targetKey = scopedThreadKey(ref);
-    const prevKey = previousPrimaryRef ? scopedThreadKey(previousPrimaryRef) : null;
-    const current = get().panes;
-    const targetIndex = current.findIndex((pane) => scopedThreadKey(pane) === targetKey);
-    if (targetIndex === -1) return;
-    const nextPanes = [...current];
-    if (
-      previousPrimaryRef !== null &&
-      prevKey !== null &&
-      prevKey !== targetKey &&
-      !current.some((pane) => scopedThreadKey(pane) === prevKey)
-    ) {
-      nextPanes[targetIndex] = previousPrimaryRef;
-    } else {
-      nextPanes.splice(targetIndex, 1);
-    }
-    const nextRatios =
-      nextPanes.length === current.length
-        ? normalizePaneRatios(get().ratios, nextPanes.length + 1)
-        : equalPaneRatios(nextPanes.length + 1);
-    writePersistedSplitViewState({ panes: nextPanes, ratios: nextRatios });
-    set({ panes: nextPanes, ratios: nextRatios, focusedPaneKey: null });
-  },
-}));
+    closeSplitPaneByKey: (paneKey) => {
+      const current = get().panes;
+      const nextPanes = current.filter((pane) => splitPaneKey(pane) !== paneKey);
+      if (nextPanes.length === current.length) return;
+      const nextRatios = equalPaneRatios(nextPanes.length + 1);
+      const nextFocused = get().focusedPaneKey === paneKey ? null : get().focusedPaneKey;
+      writePersistedSplitViewState({ panes: nextPanes, ratios: nextRatios });
+      set({ panes: nextPanes, ratios: nextRatios, focusedPaneKey: nextFocused });
+    },
+
+    closeAllSplitPanes: () => {
+      if (get().panes.length === 0 && get().focusedPaneKey === null) return;
+      writePersistedSplitViewState({ panes: [], ratios: [] });
+      set({ panes: [], ratios: [], focusedPaneKey: null });
+    },
+
+    focusPane: (paneKey) => {
+      if (get().focusedPaneKey === paneKey) return;
+      set({ focusedPaneKey: paneKey });
+    },
+
+    setRatios: (ratios) => {
+      const totalPanes = get().panes.length + 1;
+      const nextRatios = normalizePaneRatios(ratios, totalPanes);
+      writePersistedSplitViewState({ panes: get().panes, ratios: nextRatios });
+      set({ ratios: nextRatios });
+    },
+
+    resetRatios: () => {
+      const totalPanes = get().panes.length + 1;
+      const nextRatios = equalPaneRatios(totalPanes);
+      writePersistedSplitViewState({ panes: get().panes, ratios: nextRatios });
+      set({ ratios: nextRatios });
+    },
+
+    promoteSplitPane: (targetInput, previousPrimaryInput = null) => {
+      const target = toSplitPaneTarget(targetInput);
+      if (!target) return;
+      const previousPrimary = toSplitPaneTarget(previousPrimaryInput);
+      const targetKey = splitPaneKey(target);
+      const prevKey = previousPrimary ? splitPaneKey(previousPrimary) : null;
+      const current = get().panes;
+      const targetIndex = current.findIndex((pane) => splitPaneKey(pane) === targetKey);
+      if (targetIndex === -1) return;
+      const nextPanes = [...current];
+      if (
+        previousPrimary !== null &&
+        prevKey !== null &&
+        prevKey !== targetKey &&
+        !current.some((pane) => splitPaneKey(pane) === prevKey)
+      ) {
+        nextPanes[targetIndex] = previousPrimary;
+      } else {
+        nextPanes.splice(targetIndex, 1);
+      }
+      const nextRatios =
+        nextPanes.length === current.length
+          ? normalizePaneRatios(get().ratios, nextPanes.length + 1)
+          : equalPaneRatios(nextPanes.length + 1);
+      writePersistedSplitViewState({ panes: nextPanes, ratios: nextRatios });
+      set({ panes: nextPanes, ratios: nextRatios, focusedPaneKey: null });
+    },
+  };
+});

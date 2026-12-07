@@ -1385,6 +1385,13 @@ export default function ChatView(props: ChatViewProps) {
     startNewThreadForProject(activeProjectRef, handleNewThread);
   };
   const handleNewThreadInActiveProjectStable = useStableCallback(handleNewThreadInActiveProject);
+  const handleNewSplitThreadInActiveProject = () => {
+    if (!activeProjectRef) return;
+    void handleNewThread(activeProjectRef, { openInSplit: true });
+  };
+  const handleNewSplitThreadInActiveProjectStable = useStableCallback(
+    handleNewSplitThreadInActiveProject,
+  );
   const projectGroupingSettings = selectProjectGroupingSettings(settings);
   const activeDraftLogicalProjectKey =
     !isServerThread && activeProject
@@ -3686,9 +3693,15 @@ export default function ChatView(props: ChatViewProps) {
       }}
     />
   ) : null;
+  const newSplitThreadShortcutLabel = shortcutLabelForCommand(keybindings, "splitView.newThread");
   const splitViewControl =
     !embedded && (!splitPane || splitPane.role === "primary") ? (
-      <SplitViewButton primaryThreadRef={isServerThread ? activeThreadRef : null} />
+      <SplitViewButton
+        primaryThreadRef={isServerThread ? activeThreadRef : null}
+        primaryDraftId={draftId}
+        onNewSplitThread={activeProjectRef ? handleNewSplitThreadInActiveProjectStable : undefined}
+        newSplitThreadShortcutLabel={newSplitThreadShortcutLabel}
+      />
     ) : null;
   const panelToggleControlProps = {
     splitViewControl,

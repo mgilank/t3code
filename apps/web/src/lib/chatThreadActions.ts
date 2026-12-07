@@ -26,6 +26,7 @@ interface NewThreadHandler {
       worktreePath?: string | null;
       envMode?: DraftThreadEnvMode;
       startFromOrigin?: boolean;
+      openInSplit?: boolean;
     },
   ): Promise<unknown>;
 }
@@ -103,12 +104,17 @@ export function resolveThreadActionProjectRef(
 
 export async function startNewThreadFromContext(
   context: ChatThreadActionContext,
+  options?: { readonly openInSplit?: boolean },
 ): Promise<boolean> {
   const projectRef = resolveThreadActionProjectRef(context);
   if (!projectRef) {
     return false;
   }
 
-  await context.handleNewThread(projectRef);
+  if (options?.openInSplit) {
+    await context.handleNewThread(projectRef, { openInSplit: true });
+  } else {
+    await context.handleNewThread(projectRef);
+  }
   return true;
 }

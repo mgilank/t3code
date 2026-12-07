@@ -29,6 +29,7 @@ import { environmentPresentations } from "../state/presentation";
 import { primaryEnvironmentIdAtom } from "../state/primaryEnvironment";
 import { readEnvironmentScope } from "../state/session";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
+import { splitPaneKey, useSplitViewStore } from "../splitViewStore";
 import { useThreadSelectionStore } from "../threadSelectionStore";
 import { resolveThreadRouteTarget } from "../threadRoutes";
 import { useUiStateStore } from "../uiStateStore";
@@ -113,6 +114,43 @@ export function installChatRouteCommands(router: AnyRouter): () => void {
     event.stopPropagation();
   };
 
+  const readSplitThreadContext = () => {
+    const base = readThreadContext();
+    const { panes, focusedPaneKey } = useSplitViewStore.getState();
+    if (focusedPaneKey === null) return base;
+    const focusedPane = panes.find((pane) => splitPaneKey(pane) === focusedPaneKey);
+    if (!focusedPane) return base;
+    if (focusedPane.kind === "server") {
+      const focusedThread = readThreadShell(focusedPane.threadRef);
+      if (focusedThread) {
+        return { ...base, activeThread: focusedThread, activeDraftThread: null };
+      }
+      return base;
+    }
+    const focusedDraft = useComposerDraftStore.getState().getDraftSession(focusedPane.draftId);
+    if (focusedDraft) {
+      return { ...base, activeThread: undefined, activeDraftThread: focusedDraft };
+    }
+    return base;
+  };
+
+  const startNewInSplit: CommandHandler = (event) => {
+    if (
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(max-width: 767px)").matches
+    ) {
+      return false;
+    }
+    claim(event);
+    if (event.repeat) return;
+    void startNewThreadFromContext(readSplitThreadContext(), { openInSplit: true }).then(
+      (started) => {
+        if (!started) openCommandPalette({ open: "new-thread-in" });
+      },
+    );
+  };
+
   const startNewLocal: CommandHandler = (event) => {
     claim(event);
     // With no current or open project, such as when every project is archived, pick one.
@@ -163,6 +201,7 @@ export function installChatRouteCommands(router: AnyRouter): () => void {
         }
         startNewLocal(event);
       },
+      "splitView.newThread": startNewInSplit,
       "preview.toggle": (event) => {
         claim(event);
         const threadRef = readRouteThreadRef();

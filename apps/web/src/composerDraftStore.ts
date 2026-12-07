@@ -601,6 +601,8 @@ interface ComposerDraftStoreState {
       environmentSelection?: "auto" | "manual";
       loadBalancedEnvironmentId?: EnvironmentId | null;
       checkoutPullRequest?: DraftCheckoutPullRequest | null;
+      /** Keep any existing logical-project draft mapping intact (e.g. standalone split-view drafts). */
+      preserveExistingMapping?: boolean;
     },
   ) => void;
   setProjectDraftThreadId: (
@@ -619,6 +621,8 @@ interface ComposerDraftStoreState {
       environmentSelection?: "auto" | "manual";
       loadBalancedEnvironmentId?: EnvironmentId | null;
       checkoutPullRequest?: DraftCheckoutPullRequest | null;
+      /** Keep any existing logical-project draft mapping intact (e.g. standalone split-view drafts). */
+      preserveExistingMapping?: boolean;
     },
   ) => void;
   setDraftThreadContext: (
@@ -2964,7 +2968,12 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
               existingThread,
               options,
             );
-            const hasSameLogicalMapping = previousThreadKeyForLogicalProject === draftId;
+            const preserveExistingMapping =
+              options?.preserveExistingMapping === true &&
+              previousThreadKeyForLogicalProject !== undefined &&
+              previousThreadKeyForLogicalProject !== draftId;
+            const hasSameLogicalMapping =
+              preserveExistingMapping || previousThreadKeyForLogicalProject === draftId;
             const hasNoStaleMappingsForDraft = Object.entries(
               state.logicalProjectDraftThreadKeyByLogicalProjectKey,
             ).every(
@@ -2979,14 +2988,17 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
               return state;
             }
             const nextLogicalProjectDraftThreadKeyByLogicalProjectKey: Record<string, string> =
-              Object.fromEntries(
-                Object.entries(state.logicalProjectDraftThreadKeyByLogicalProjectKey).filter(
-                  ([logicalKey, mappedDraftId]) =>
-                    mappedDraftId !== draftId || logicalKey === normalizedLogicalProjectKey,
-                ),
-              );
-            nextLogicalProjectDraftThreadKeyByLogicalProjectKey[normalizedLogicalProjectKey] =
-              draftId;
+              preserveExistingMapping
+                ? state.logicalProjectDraftThreadKeyByLogicalProjectKey
+                : {
+                    ...Object.fromEntries(
+                      Object.entries(state.logicalProjectDraftThreadKeyByLogicalProjectKey).filter(
+                        ([logicalKey, mappedDraftId]) =>
+                          mappedDraftId !== draftId || logicalKey === normalizedLogicalProjectKey,
+                      ),
+                    ),
+                    [normalizedLogicalProjectKey]: draftId,
+                  };
             const nextDraftThreadsByThreadKey: Record<string, DraftThreadState> = {
               ...state.draftThreadsByThreadKey,
               [draftId]: nextDraftThread,

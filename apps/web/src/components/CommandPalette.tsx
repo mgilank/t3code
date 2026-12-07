@@ -68,6 +68,7 @@ import {
   ChartNoAxesColumnIcon,
   CheckIcon,
   ChevronRightIcon,
+  Columns2Icon,
   CornerLeftUpIcon,
   FileSearchIcon,
   FolderGit2Icon,
@@ -1503,6 +1504,28 @@ function OpenCommandPaletteDialog(props: {
       addonIcon: <SquarePenIcon className={ADDON_ICON_CLASS} />,
       groups: [{ value: NEW_THREAD_IN_GROUP, label: gt`Projects`, items: projectThreadItems }],
     });
+
+    if (activeProjectTitle !== null) {
+      actionItems.push({
+        kind: "action",
+        value: "action:new-thread-in-split",
+        searchTerms: ["new thread", "split", "tab", "window", "pane", "side by side"],
+        title: gt`New thread in split`,
+        icon: <Columns2Icon className={ITEM_ICON_CLASS} />,
+        shortcutCommand: "splitView.newThread",
+        run: async () => {
+          await startNewThreadFromContext(
+            {
+              activeDraftThread,
+              activeThread: activeThread ?? undefined,
+              defaultProjectRef,
+              handleNewThread,
+            },
+            { openInSplit: true },
+          );
+        },
+      });
+    }
   }
 
   if (scratchTargetEnvironmentId !== null) {
@@ -2945,7 +2968,8 @@ function OpenCommandPaletteDialog(props: {
       event.keyCode !== 229 &&
       (command === "chat.new" ||
         command === "chat.newLocal" ||
-        command === "chat.newWithoutProject");
+        command === "chat.newWithoutProject" ||
+        command === "splitView.newThread");
     const matchingItem =
       isJump || isNewThread
         ? displayedGroups
